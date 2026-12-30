@@ -1,0 +1,311 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Синхронно с ADMIN_EMAILS в src/app/constants.ts
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.get("email", "") in ["admin@delora.by", "win44ik@gmail.com"];
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isListingOwner(listingId) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/listings/$(listingId)).data.get("userId", "") == request.auth.uid;
+    }
+
+    function isOrderOwner(id) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/orders/$(id)).data.get("userId", "") == request.auth.uid;
+    }
+
+    function isServiceOwner(id) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/services/$(id)).data.get("userId", "") == request.auth.uid;
+    }
+
+    // Пользователи (публичные карточки профилей: имя, город, аватар, рейтинг)
+    match /users/{uid} {
+      allow read: if true;
+      allow create: if isOwner(uid);
+      allow update: if isAdmin()
+        || (isOwner(uid)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["isAdmin", "password", "email"]));
+      allow delete: if isOwner(uid) || isAdmin();
+
+      // Портфолио пользователя (проходит модерацию админом)
+      match /portfolio/{item} {
+        allow read: if true;
+        allow create: if isAdmin()
+          || (isOwner(uid)
+            && request.resource.data.get("status", "pending") == "pending");
+        allow update: if isAdmin()
+          || (isOwner(uid)
+            && request.resource.data.get("userId", uid) == uid
+            && request.resource.data.get("status", "pending") == "pending");
+        allow delete: if isOwner(uid) || isAdmin();
+      }
+    }
+
+    // Очередь модерации портфолио (зеркало кейсов для админа)
+    match /portfolioItems/{item} {
+      allow read: if isAdmin()
+        || resource.data.get("status", "approved") == "approved"
+        || (isSignedIn() && resource.data.get("userId", "") == request.auth.uid);
+      allow create: if isAdmin()
+        || (isSignedIn()
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("status", "pending") == "pending");
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("status", "pending") == "pending");
+      allow delete: if isAdmin()
+        || (isSignedIn() && resource.data.get("userId", "") == request.auth.uid);
+    }
+
+    // Объявления: заказы и услуги (проходят модерацию админом)
+    match /listings/{id} {
+      allow read: if resource.data.get("status", "approved") == "approved"
+        || (isSignedIn() && (resource.data.get("userId", "") == request.auth.uid || isAdmin()));
+      allow create: if isSignedIn()
+        && request.resource.data.get("userId", "") == request.auth.uid
+        && (request.resource.data.get("status", "pending") == "pending" || isAdmin());
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && (request.resource.data.get("status", "") == "pending"
+              || request.resource.data.get("status", "") == resource.data.get("status", "")));
+      allow delete: if (isSignedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || isAdmin();
+
+      match /files/{file} {
+        allow read: if true;
+        allow create: if (isListingOwner(id) || isAdmin())
+          && request.resource.data.get("data", "") is string
+          && request.resource.data.get("data", "").size() <= 750000;
+        allow update, delete: if isListingOwner(id) || isAdmin();
+      }
+
+      match /responses/{uid} {
+        allow read: if isListingOwner(id) || isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("status", "new") == "new";
+        allow update: if isAdmin()
+          || (isListingOwner(id)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+            && request.resource.data.get("status", "") in ["accepted", "declined", "funded", "done", "dispute", "refunded"])
+          || (isOwner(uid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+            && ((resource.data.get("status", "") == "funded" && request.resource.data.get("status", "") == "delivered")
+              || (resource.data.get("status", "") == "new" && request.resource.data.get("status", "") == "new")));
+        allow delete: if isListingOwner(id) || isAdmin();
+      }
+    }
+
+    // Отдельная коллекция заказов (зеркало listings с kind=order)
+    match /orders/{id} {
+      allow read: if resource.data.get("status", "approved") == "approved"
+        || (isSignedIn() && (resource.data.get("userId", "") == request.auth.uid || isAdmin()));
+      allow create: if isSignedIn()
+        && request.resource.data.get("userId", "") == request.auth.uid
+        && (request.resource.data.get("status", "pending") == "pending" || isAdmin());
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && (request.resource.data.get("status", "") == "pending"
+              || request.resource.data.get("status", "") == resource.data.get("status", "")));
+      allow delete: if (isSignedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || isAdmin();
+
+      match /files/{file} {
+        allow read: if true;
+        allow create: if (isOrderOwner(id) || isAdmin())
+          && request.resource.data.get("data", "") is string
+          && request.resource.data.get("data", "").size() <= 750000;
+        allow update, delete: if isOrderOwner(id) || isAdmin();
+      }
+
+      match /responses/{uid} {
+        allow read: if isOrderOwner(id) || isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("status", "new") == "new";
+        allow update: if isAdmin()
+          || (isOrderOwner(id)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+            && request.resource.data.get("status", "") in ["accepted", "declined", "funded", "done", "dispute", "refunded"])
+          || (isOwner(uid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+            && ((resource.data.get("status", "") == "funded" && request.resource.data.get("status", "") == "delivered")
+              || (resource.data.get("status", "") == "new" && request.resource.data.get("status", "") == "new")));
+        allow delete: if isOrderOwner(id) || isAdmin();
+      }
+    }
+
+    // Отдельная коллекция услуг (зеркало listings с kind=service)
+    match /services/{id} {
+      allow read: if resource.data.get("status", "approved") == "approved"
+        || (isSignedIn() && (resource.data.get("userId", "") == request.auth.uid || isAdmin()));
+      allow create: if isSignedIn()
+        && request.resource.data.get("userId", "") == request.auth.uid
+        && (request.resource.data.get("status", "pending") == "pending" || isAdmin());
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && (request.resource.data.get("status", "") == "pending"
+              || request.resource.data.get("status", "") == resource.data.get("status", "")));
+      allow delete: if (isSignedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || isAdmin();
+
+      match /files/{file} {
+        allow read: if true;
+        allow create: if (isServiceOwner(id) || isAdmin())
+          && request.resource.data.get("data", "") is string
+          && request.resource.data.get("data", "").size() <= 750000;
+        allow update, delete: if isServiceOwner(id) || isAdmin();
+      }
+
+      match /responses/{uid} {
+        allow read: if isServiceOwner(id) || isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.get("userId", "") == request.auth.uid
+          && request.resource.data.get("status", "new") == "new";
+        allow update: if isAdmin()
+          || (isServiceOwner(id)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+            && request.resource.data.get("status", "") in ["accepted", "declined", "funded", "done", "dispute", "refunded"])
+          || (isOwner(uid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+            && ((resource.data.get("status", "") == "funded" && request.resource.data.get("status", "") == "delivered")
+              || (resource.data.get("status", "") == "new" && request.resource.data.get("status", "") == "new")));
+        allow delete: if isServiceOwner(id) || isAdmin();
+      }
+    }
+
+    // Чаты (сообщения хранятся в массиве messages внутри документа чата)
+    match /chats/{id} {
+      allow read: if isAdmin()
+        || (isSignedIn() && "participants" in resource.data && request.auth.uid in resource.data.participants);
+      allow create: if isSignedIn()
+        && "participants" in request.resource.data
+        && request.auth.uid in request.resource.data.participants;
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && "participants" in resource.data
+          && request.auth.uid in resource.data.participants
+          && request.resource.data.get("participants", []) == resource.data.participants);
+      allow delete: if isAdmin()
+        || (isSignedIn() && "participants" in resource.data && request.auth.uid in resource.data.participants);
+    }
+
+    // Жалобы
+    match /reports/{id} {
+      allow read: if isAdmin()
+        || (isSignedIn() && resource.data.get("reporterId", "") == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.get("reporterId", "") == request.auth.uid
+        && request.resource.data.get("reportType", "") in ["listing", "user", "chat", "message"];
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && resource.data.get("reporterId", "") == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["userComments", "updatedAt"]));
+      allow delete: if isAdmin();
+    }
+
+    // Отзывы
+    match /reviews/{id} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.resource.data.get("reviewerId", "") == request.auth.uid
+        && request.resource.data.get("targetId", "") != request.auth.uid
+        && request.resource.data.get("rating", 0) is number
+        && request.resource.data.get("rating", 0) >= 1
+        && request.resource.data.get("rating", 0) <= 5;
+      allow update: if isAdmin();
+      allow delete: if isAdmin()
+        || (isSignedIn() && resource.data.get("reviewerId", "") == request.auth.uid);
+    }
+
+    // Уведомления
+    match /notifications/{id} {
+      allow read, update, delete: if isSignedIn()
+        && resource.data.get("userId", "") == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.get("userId", "") is string
+        && request.resource.data.get("userId", "") != "";
+    }
+
+    // Категории и теги (справочники, чтение для всех)
+    match /categories/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /tags/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Отклики, сделки, FAQ, настройки платформы и обращения
+    match /responses/{id} {
+      allow read: if isAdmin()
+        || (isSignedIn() && (resource.data.get("userId", "") == request.auth.uid || resource.data.get("listingOwnerId", "") == request.auth.uid));
+      allow create: if isSignedIn() && request.resource.data.get("userId", "") == request.auth.uid;
+      allow update, delete: if isAdmin()
+        || (isSignedIn() && (resource.data.get("userId", "") == request.auth.uid || resource.data.get("listingOwnerId", "") == request.auth.uid));
+    }
+    match /deals/{id} {
+      allow read: if isAdmin()
+        || (isSignedIn() && (resource.data.get("buyerId", "") == request.auth.uid || resource.data.get("sellerId", "") == request.auth.uid));
+      allow create: if isSignedIn();
+      allow update, delete: if isAdmin()
+        || (isSignedIn() && (resource.data.get("buyerId", "") == request.auth.uid || resource.data.get("sellerId", "") == request.auth.uid));
+    }
+    match /faq/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /site_settings/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /support_tickets/{id} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.get("userId", "") == request.auth.uid);
+      allow create: if isSignedIn() && request.resource.data.get("userId", "") == request.auth.uid;
+      allow update: if isAdmin() || (isSignedIn() && resource.data.get("userId", "") == request.auth.uid);
+      allow delete: if isAdmin();
+    }
+
+    // Портфолио (корневая коллекция, зеркало)
+    match /portfolios/{id} {
+      allow read: if isAdmin()
+        || resource.data.get("status", "approved") == "approved"
+        || (isSignedIn() && resource.data.get("userId", "") == request.auth.uid);
+      allow create: if isAdmin() || (isSignedIn() && request.resource.data.get("userId", "") == request.auth.uid);
+      allow update, delete: if isAdmin() || (isSignedIn() && resource.data.get("userId", "") == request.auth.uid);
+    }
+
+    // Города (справочник)
+    match /cities/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Всё остальное закрыто по умолчанию
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
